@@ -1,6 +1,14 @@
 name: build
 on: [push, workflow_dispatch]
 
+# リリース作成のために書き込み権限が必要
+permissions:
+  contents: write
+
+env:
+  # メジャー.マイナー(大きく変えたいときだけここを 1.1 などに変更)
+  VERSION_BASE: "1.0"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,18 +21,47 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.12
-      - name: Build
+      # ビルドのたびに自動で増える: 1.0.1 → 1.0.2 → 1.0.3 ...
+      - name: Set version
+        run: |
+          echo "MOD_VERSION=${VERSION_BASE}.${{ github.run_number }}" >> "$GITHUB_ENV"
+      - name: Check repository files
         run: |
           echo "=== repository files ==="
-          find . -not -path './.git/*' -type f | head -50
-          GRADLE_FILE=$(find . -name build.gradle -not -path './.git/*' | head -n 1)
-          if [ -z "$GRADLE_FILE" ]; then
-            echo "ERROR: build.gradle was not found in the repository. Upload the contents of the zip."
+          find . -not -path './.git/*' -type f | sort
+          COUNT=$(find . -name build.gradle -not -path './.git/*' | wc -l)
+          if [ "$COUNT" -ne 1 ]; then
+            echo "ERROR: expected exactly 1 build.gradle but found $COUNT. Delete old/duplicate project files."
             exit 1
           fi
+          for f in SoulReaperMod SoulDrops SoulItem SoulReaperItem SoulReaperScreenHandler ModComponents; do
+            find . -name "$f.java" -not -path './.git/*' | grep -q . || { echo "ERROR: $f.java is missing from the repository"; exit 1; }
+          done
+      - name: Build
+        run: |
+          echo "Building version $MOD_VERSION"
+          GRADLE_FILE=$(find . -name build.gradle -not -path './.git/*' | head -n 1)
           cd "$(dirname "$GRADLE_FILE")"
-          gradle build
+          gradle build -Pmod_version="$MOD_VERSION"
+      - name: Verify jar contents
+        run: |
+          JAR=$(find . -path '*/build/libs/*.jar' | head -n 1)
+          echo "JAR: $JAR"
+          unzip -l "$JAR"
+          for c in SoulReaperMod SoulDrops SoulItem SoulReaperItem SoulReaperScreenHandler ModComponents; do
+            unzip -l "$JAR" | grep -q "$c.class" || { echo "ERROR: $c.class missing in jar"; exit 1; }
+          done
+          unzip -l "$JAR" | grep -q "fabric.mod.json" || { echo "ERROR: fabric.mod.json missing"; exit 1; }
+          unzip -l "$JAR" | grep -q "assets/soulreaper" || { echo "ERROR: assets missing"; exit 1; }
+          echo "OK: soulreaper $MOD_VERSION jar is complete"
       - uses: actions/upload-artifact@v4
         with:
-          name: soulreaper-jar
+          name: soulreaper-${{ env.MOD_VERSION }}
           path: "**/build/libs/*.jar"
+      # Releasesページに「v1.0.N」として自動公開(jarをそのままダウンロード可能)
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.MOD_VERSION }}
+          name: Soul Reaper ${{ env.MOD_VERSION }}
+          files: "**/build/libs/*.jar"
