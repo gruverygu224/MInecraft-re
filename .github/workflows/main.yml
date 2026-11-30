@@ -39,9 +39,43 @@ jobs:
           done
       - name: Build
         run: |
+          set -e
           echo "Building version $MOD_VERSION"
+
+          # ソースの場所(src/main/java の上の階層)をプロジェクトのルートとする
+          SRC=$(find . -name SoulReaperMod.java -not -path './.git/*' | head -n 1)
+          echo "SoulReaperMod.java : $SRC"
+          case "$SRC" in
+            */src/main/java/*) ROOT="${SRC%/src/main/java/*}" ;;
+            *)
+              echo "ERROR: SoulReaperMod.java is not under src/main/java/... (folder structure is broken)"
+              exit 1 ;;
+          esac
+
           GRADLE_FILE=$(find . -name build.gradle -not -path './.git/*' | head -n 1)
-          cd "$(dirname "$GRADLE_FILE")"
+          GDIR=$(dirname "$GRADLE_FILE")
+          echo "project root       : $ROOT"
+          echo "build.gradle folder: $GDIR"
+
+          # build.gradle が src と別の階層にある場合は、ビルド設定を src の隣へコピーして直す
+          if [ "$(cd "$ROOT" && pwd)" != "$(cd "$GDIR" && pwd)" ]; then
+            echo "build.gradle is not next to src -> copying build files into $ROOT"
+            for f in build.gradle settings.gradle gradle.properties; do
+              if [ -f "$GDIR/$f" ]; then cp "$GDIR/$f" "$ROOT/$f"; fi
+            done
+          fi
+
+          if [ ! -f "$ROOT/settings.gradle" ]; then
+            echo "ERROR: settings.gradle not found next to src. Upload settings.gradle and gradle.properties too."
+            exit 1
+          fi
+          if [ ! -f "$ROOT/src/main/resources/fabric.mod.json" ]; then
+            echo "ERROR: fabric.mod.json not found in $ROOT/src/main/resources"
+            find . -name fabric.mod.json -not -path './.git/*'
+            exit 1
+          fi
+
+          cd "$ROOT"
           gradle build -Pmod_version="$MOD_VERSION"
       - name: Verify jar contents
         run: |
